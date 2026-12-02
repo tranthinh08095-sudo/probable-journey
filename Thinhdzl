@@ -1,0 +1,421 @@
+--[[
+  FIX LAG MENU (Roblox, client-side)
+  - Menu bật/tắt từng tính năng, tắt là khôi phục về như cũ
+  - Nút "SIÊU MẠNH" bật/tắt tất cả cùng lúc
+  - Kéo menu bằng thanh tiêu đề, nút ⚡ để ẩn/hiện menu (dùng được trên điện thoại)
+]]
+
+if getgenv and getgenv().__FIXLAG_MENU then
+    pcall(function() getgenv().__FIXLAG_MENU() end)
+end
+
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Terrain = Workspace.Terrain
+local player = Players.LocalPlayer
+
+------------------------------------------------------------------
+-- Parent cho GUI
+------------------------------------------------------------------
+local okGui, guiParent = pcall(function()
+    return (gethui and gethui()) or game:GetService("CoreGui")
+end)
+if not okGui or not guiParent then
+    guiParent = player:WaitForChild("PlayerGui")
+end
+
+------------------------------------------------------------------
+-- Helper: tạo hiệu ứng theo luật thuộc tính (lưu giá trị gốc để khôi phục)
+------------------------------------------------------------------
+local function makePropFx(getRoots, rules, onEnable, onDisable)
+    local saved = setmetatable({}, { __mode = "k" })
+    local conns = {}
+    local active = false
+
+    local function apply(inst)
+        if inst:IsA("Terrain") then return end
+        for class, props in pairs(rules) do
+            if inst:IsA(class) then
+                saved[inst] = saved[inst] or {}
+                for prop, value in pairs(props) do
+                    pcall(function()
+                        if saved[inst][prop] == nil then
+                            saved[inst][prop] = inst[prop]
+                        end
+                        inst[prop] = value
+                    end)
+                end
+            end
+        end
+    end
+
+    local function enable()
+        active = true
+        if onEnable then pcall(onEnable) end
+        for _, root in ipairs(getRoots()) do
+            table.insert(conns, root.DescendantAdded:Connect(function(d)
+                if active then apply(d) end
+            end))
+            task.spawn(function()
+                local list = root:GetDescendants()
+                for i, d in ipairs(list) do
+                    if not active then return end
+                    apply(d)
+                    if i % 400 == 0 then task.wait() end
+                end
+            end)
+        end
+    end
+
+    local function disable()
+        active = false
+        for _, c in ipairs(conns) do c:Disconnect() end
+        table.clear(conns)
+        for inst, props in pairs(saved) do
+            for prop, value in pairs(props) do
+                pcall(function() inst[prop] = value end)
+            end
+        end
+        table.clear(saved)
+        if onDisable then pcall(onDisable) end
+    end
+
+    return enable, disable
+end
+
+------------------------------------------------------------------
+-- Danh sách tính năng
+------------------------------------------------------------------
+local features = {}
+
+local function addFeature(name, enable, disable)
+    table.insert(features, { name = name, enable = enable, disable = disable, on = false })
+end
+
+-- 1. Giảm đồ họa xuống thấp nhất
+do
+    local prev
+    addFeature("Đồ họa thấp nhất", function()
+        pcall(function()
+            local r = settings().Rendering
+            prev = r.QualityLevel
+            r.QualityLevel = Enum.QualityLevel.Level01
+        end)
+    end, function()
+        pcall(function()
+            if prev then settings().Rendering.QualityLevel = prev end
+        end)
+    end)
+end
+
+-- 2. Tắt bóng đổ
+do
+    local prevShadows
+    local en, dis = makePropFx(function() return { Workspace } end,
+        { BasePart = { CastShadow = false } },
+        function()
+            prevShadows = Lighting.GlobalShadows
+            Lighting.GlobalShadows = false
+        end,
+        function()
+            if prevShadows ~= nil then Lighting.GlobalShadows = prevShadows end
+        end)
+    addFeature("Tắt bóng đổ", en, dis)
+end
+
+-- 3. Tắt hiệu ứng (particle, trail, lửa, khói...)
+do
+    local en, dis = makePropFx(function() return { Workspace } end, {
+        ParticleEmitter = { Enabled = false },
+        Trail = { Enabled = false },
+        Beam = { Enabled = false },
+        Smoke = { Enabled = false },
+        Fire = { Enabled = false },
+        Sparkles = { Enabled = false },
+    })
+    addFeature("Tắt hiệu ứng (particle/lửa/khói)", en, dis)
+end
+
+-- 4. Tắt hậu kỳ (bloom, blur, sunrays...)
+do
+    local en, dis = makePropFx(function()
+        local roots = { Lighting }
+        if Workspace.CurrentCamera then table.insert(roots, Workspace.CurrentCamera) end
+        return roots
+    end, {
+        BloomEffect = { Enabled = false },
+        BlurEffect = { Enabled = false },
+        SunRaysEffect = { Enabled = false },
+        ColorCorrectionEffect = { Enabled = false },
+        DepthOfFieldEffect = { Enabled = false },
+    })
+    addFeature("Tắt hậu kỳ (bloom/blur/DOF)", en, dis)
+end
+
+-- 5. Vật liệu đơn giản
+do
+    local en, dis = makePropFx(function() return { Workspace } end, {
+        BasePart = { Material = Enum.Material.SmoothPlastic, Reflectance = 0 },
+    })
+    addFeature("Vật liệu đơn giản", en, dis)
+end
+
+-- 6. Ẩn texture / decal
+do
+    local en, dis = makePropFx(function() return { Workspace } end, {
+        Decal = { Transparency = 1 },
+        Texture = { Transparency = 1 },
+    })
+    addFeature("Ẩn texture/decal", en, dis)
+end
+
+-- 7. Nước & địa hình nhẹ hơn
+do
+    local prev = {}
+    local props = { "WaterWaveSize", "WaterWaveSpeed", "WaterReflectance", "WaterTransparency" }
+    addFeature("Nước/địa hình nhẹ", function()
+        for _, p in ipairs(props) do
+            pcall(function() prev[p] = Terrain[p]; Terrain[p] = 0 end)
+        end
+        pcall(function() Lighting.FogEnd = 9e9 end)
+    end, function()
+        for p, v in pairs(prev) do
+            pcall(function() Terrain[p] = v end)
+        end
+        table.clear(prev)
+    end)
+end
+
+-- 8. Chống rung màn hình / camera
+do
+    local STEP = "FixLagNoShake"
+    local en, dis = makePropFx(function() return { Workspace } end, {
+        Explosion = { Visible = false },
+    }, function()
+        pcall(function()
+            RunService:BindToRenderStep(STEP, Enum.RenderPriority.Camera.Value + 1, function()
+                local char = player.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                if hum and hum.CameraOffset ~= Vector3.zero then
+                    hum.CameraOffset = Vector3.zero
+                end
+            end)
+        end)
+    end, function()
+        pcall(function() RunService:UnbindFromRenderStep(STEP) end)
+    end)
+    addFeature("Chống rung màn hình", en, dis)
+end
+
+-- 9. Mesh nhẹ + bỏ texture mesh
+do
+    local en, dis = makePropFx(function() return { Workspace } end, {
+        MeshPart = { RenderFidelity = Enum.RenderFidelity.Performance, TextureID = "" },
+        SpecialMesh = { TextureId = "" },
+    })
+    addFeature("Mesh nhẹ (bỏ texture mesh)", en, dis)
+end
+
+-- 10. Tắt khí quyển / mây / sương
+do
+    local en, dis = makePropFx(function() return { Lighting, Workspace } end, {
+        Atmosphere = { Density = 0, Haze = 0, Glare = 0 },
+        Clouds = { Enabled = false },
+    })
+    addFeature("Tắt khí quyển/mây", en, dis)
+end
+
+-- 11. Ẩn tên/thanh máu trên đầu người chơi
+do
+    local en, dis = makePropFx(function() return { Workspace } end, {
+        Humanoid = { DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None },
+    })
+    addFeature("Ẩn tên/máu trên đầu", en, dis)
+end
+
+-- 12. Mở khóa FPS (cần executor hỗ trợ setfpscap)
+do
+    addFeature("Mở khóa FPS (999)", function()
+        if setfpscap then pcall(setfpscap, 999) end
+    end, function()
+        if setfpscap then pcall(setfpscap, 60) end
+    end)
+end
+
+------------------------------------------------------------------
+-- GUI
+------------------------------------------------------------------
+local gui = Instance.new("ScreenGui")
+gui.Name = "FixLagMenu"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.Parent = guiParent
+
+local COLOR_BG = Color3.fromRGB(24, 26, 32)
+local COLOR_HEAD = Color3.fromRGB(38, 42, 54)
+local COLOR_ON = Color3.fromRGB(46, 160, 90)
+local COLOR_OFF = Color3.fromRGB(70, 74, 88)
+local COLOR_MAX = Color3.fromRGB(200, 60, 60)
+
+local function corner(obj, r)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r or 8)
+    c.Parent = obj
+end
+
+-- Nút tròn ẩn/hiện menu
+local fab = Instance.new("TextButton")
+fab.Size = UDim2.fromOffset(44, 44)
+fab.Position = UDim2.new(0, 10, 0.5, -22)
+fab.BackgroundColor3 = COLOR_HEAD
+fab.Text = "⚡"
+fab.TextSize = 22
+fab.TextColor3 = Color3.new(1, 1, 1)
+fab.Parent = gui
+corner(fab, 22)
+
+-- Khung menu
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(250, 380)
+frame.Position = UDim2.new(0, 64, 0.5, -190)
+frame.BackgroundColor3 = COLOR_BG
+frame.Parent = gui
+corner(frame, 10)
+
+local head = Instance.new("TextLabel")
+head.Size = UDim2.new(1, 0, 0, 36)
+head.BackgroundColor3 = COLOR_HEAD
+head.Text = "⚡ FIX LAG MENU"
+head.Font = Enum.Font.GothamBold
+head.TextSize = 15
+head.TextColor3 = Color3.new(1, 1, 1)
+head.Parent = frame
+corner(head, 10)
+
+local fpsLabel = Instance.new("TextLabel")
+fpsLabel.Size = UDim2.new(1, -16, 0, 20)
+fpsLabel.Position = UDim2.fromOffset(8, 40)
+fpsLabel.BackgroundTransparency = 1
+fpsLabel.Font = Enum.Font.Gotham
+fpsLabel.TextSize = 13
+fpsLabel.TextColor3 = Color3.fromRGB(180, 220, 255)
+fpsLabel.TextXAlignment = Enum.TextXAlignment.Left
+fpsLabel.Text = "FPS: ..."
+fpsLabel.Parent = frame
+
+local list = Instance.new("ScrollingFrame")
+list.Size = UDim2.new(1, -16, 1, -72)
+list.Position = UDim2.fromOffset(8, 64)
+list.BackgroundTransparency = 1
+list.BorderSizePixel = 0
+list.ScrollBarThickness = 4
+list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+list.CanvasSize = UDim2.new()
+list.Parent = frame
+
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 6)
+layout.Parent = list
+
+-- Kéo menu
+do
+    local dragging, dragStart, startPos
+    head.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1
+            or i.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = i.Position
+            startPos = frame.Position
+            i.Changed:Connect(function()
+                if i.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement
+            or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
+                startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+end
+
+fab.MouseButton1Click:Connect(function() frame.Visible = not frame.Visible end)
+
+-- Nút từng tính năng
+local function refresh(f)
+    f.button.Text = f.name .. "  [" .. (f.on and "BẬT" or "TẮT") .. "]"
+    f.button.BackgroundColor3 = f.on and COLOR_ON or COLOR_OFF
+end
+
+local function setFeature(f, state)
+    if f.on == state then return end
+    f.on = state
+    local ok, err = pcall(state and f.enable or f.disable)
+    if not ok then warn("[FixLag] " .. f.name .. ": " .. tostring(err)) end
+    refresh(f)
+end
+
+for _, f in ipairs(features) do
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, -4, 0, 34)
+    b.Font = Enum.Font.GothamMedium
+    b.TextSize = 13
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.AutoButtonColor = true
+    b.Parent = list
+    corner(b, 8)
+    f.button = b
+    refresh(f)
+    b.MouseButton1Click:Connect(function() setFeature(f, not f.on) end)
+end
+
+-- Nút SIÊU MẠNH (bật/tắt tất cả)
+local maxOn = false
+local maxBtn = Instance.new("TextButton")
+maxBtn.Size = UDim2.new(1, -4, 0, 40)
+maxBtn.Font = Enum.Font.GothamBold
+maxBtn.TextSize = 14
+maxBtn.TextColor3 = Color3.new(1, 1, 1)
+maxBtn.BackgroundColor3 = COLOR_OFF
+maxBtn.Text = "🔥 SIÊU MẠNH  [TẮT]"
+maxBtn.LayoutOrder = -1
+maxBtn.Parent = list
+corner(maxBtn, 8)
+maxBtn.MouseButton1Click:Connect(function()
+    maxOn = not maxOn
+    maxBtn.Text = "🔥 SIÊU MẠNH  [" .. (maxOn and "BẬT" or "TẮT") .. "]"
+    maxBtn.BackgroundColor3 = maxOn and COLOR_MAX or COLOR_OFF
+    for _, f in ipairs(features) do
+        setFeature(f, maxOn)
+        task.wait()
+    end
+end)
+
+-- Đếm FPS
+local frames, last = 0, os.clock()
+local fpsConn = RunService.RenderStepped:Connect(function()
+    frames += 1
+    local now = os.clock()
+    if now - last >= 1 then
+        fpsLabel.Text = "FPS: " .. math.floor(frames / (now - last))
+        frames, last = 0, now
+    end
+end)
+
+------------------------------------------------------------------
+-- Dọn dẹp: chạy lại script sẽ khôi phục mọi thứ rồi tạo menu mới
+------------------------------------------------------------------
+if getgenv then
+    getgenv().__FIXLAG_MENU = function()
+        for _, f in ipairs(features) do
+            if f.on then pcall(f.disable) end
+        end
+        fpsConn:Disconnect()
+        gui:Destroy()
+    end
+end
