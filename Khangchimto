@@ -1,0 +1,108 @@
+--[[
+  FIX LAG MENU v2 (Roblox, client-side)
+  - Menu bật/tắt từng tính năng, tắt là khôi phục về như cũ
+  - Nút "SIÊU MẠNH" bật tất cả (trừ 2 mục tùy chọn: ẩn người chơi khác, tắt âm thanh)
+  - Kéo menu bằng thanh tiêu đề, nút ⚡ để ẩn/hiện menu (dùng được trên điện thoại)
+  - Chỉnh độ chống rung ở SHAKE_RATE (nhỏ = lọc rung mạnh hơn, lớn = camera bám sát hơn)
+]]
+
+local SHAKE_RATE = 14
+
+if getgenv and getgenv().__FIXLAG_MENU then
+    pcall(function() getgenv().__FIXLAG_MENU() end)
+end
+
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local SoundService = game:GetService("SoundService")
+local Terrain = Workspace.Terrain
+local player = Players.LocalPlayer
+
+------------------------------------------------------------------
+-- Parent cho GUI
+------------------------------------------------------------------
+local okGui, guiParent = pcall(function()
+    return (gethui and gethui()) or game:GetService("CoreGui")
+end)
+if not okGui or not guiParent then
+    guiParent = player:WaitForChild("PlayerGui")
+end
+
+------------------------------------------------------------------
+-- Helper: hiệu ứng theo luật thuộc tính (lưu giá trị gốc để khôi phục)
+-- opts.filter(inst) -> bool : chỉ áp dụng cho instance thỏa điều kiện
+-- opts.resweep (giây)      : quét lại định kỳ (cho nhân vật mới hồi sinh...)
+------------------------------------------------------------------
+local function makePropFx(getRoots, rules, onEnable, onDisable, opts)
+    opts = opts or {}
+    local saved = setmetatable({}, { __mode = "k" })
+    local conns = {}
+    local active = false
+    local runId = 0
+
+    local function apply(inst)
+        if inst:IsA("Terrain") then return end
+        if opts.filter then
+            local ok, pass = pcall(opts.filter, inst)
+            if not ok or not pass then return end
+        end
+        for class, props in pairs(rules) do
+            if inst:IsA(class) then
+                saved[inst] = saved[inst] or {}
+                for prop, value in pairs(props) do
+                    pcall(function()
+                        if saved[inst][prop] == nil then
+                            saved[inst][prop] = inst[prop]
+                        end
+                        inst[prop] = value
+                    end)
+                end
+            end
+        end
+    end
+
+    local function sweep(my)
+        for _, root in ipairs(getRoots()) do
+            local list = root:GetDescendants()
+            for i, d in ipairs(list) do
+                if not active or runId ~= my then return end
+                apply(d)
+                if i % 500 == 0 then task.wait() end
+            end
+        end
+    end
+
+    local function enable()
+        active = true
+        runId += 1
+        local my = runId
+        if onEnable then pcall(onEnable) end
+        for _, root in ipairs(getRoots()) do
+            table.insert(conns, root.DescendantAdded:Connect(function(d)
+                if active and runId == my then apply(d) end
+            end))
+        end
+        task.spawn(function()
+            sweep(my)
+            while opts.resweep and active and runId == my do
+                task.wait(opts.resweep)
+                if active and runId == my then sweep(my) end
+            end
+        end)
+    end
+
+    local function disable()
+        active = false
+        runId += 1
+        for _, c in ipairs(conns) do c:Disconnect() end
+        table.clear(conns)
+        for inst, props in pairs(saved) do
+            for prop, value in pairs(props) do
+                pcall(function() inst[prop] = value end)
+            end
+        end
+        table.clear(saved)
+        if onDisable 
