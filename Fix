@@ -1,0 +1,295 @@
+-- FixLag Menu: menu bat/tat giam lag cho game cua ban
+-- Cach dung: dat vao StarterPlayer > StarterPlayerScripts (LocalScript)
+-- Phim tat: RightShift de mo/dong menu (tren dien thoai bam nut FixLag)
+
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local terrain = Workspace:FindFirstChildOfClass("Terrain")
+local roots = { Workspace, Lighting }
+
+----------------------------------------------------------------
+-- DANH SACH TINH NANG
+----------------------------------------------------------------
+local features = {}
+
+local function add(def)
+	def.enabled = false
+	def.saved = setmetatable({}, { __mode = "k" })
+	def.conns = {}
+	table.insert(features, def)
+end
+
+-- Doi thuoc tinh va nho gia tri goc de khoi phuc khi tat
+local function setProp(def, obj, prop, value)
+	local s = def.saved
+	if not s[obj] then s[obj] = {} end
+	if s[obj][prop] == nil then
+		s[obj][prop] = obj[prop]
+	end
+	obj[prop] = value
+end
+
+add({
+	label = "Tat bong do",
+	filter = function(def, o)
+		if o:IsA("BasePart") and not o:IsA("Terrain") then
+			setProp(def, o, "CastShadow", false)
+		end
+	end,
+	onEnable = function(def)
+		setProp(def, Lighting, "GlobalShadows", false)
+	end,
+})
+
+add({
+	label = "Tat hieu ung anh sang",
+	filter = function(def, o)
+		if o:IsA("PostEffect") then
+			setProp(def, o, "Enabled", false)
+		end
+	end,
+})
+
+add({
+	label = "Tat hat/khoi/lua",
+	filter = function(def, o)
+		if o:IsA("ParticleEmitter") or o:IsA("Trail") or o:IsA("Beam")
+			or o:IsA("Smoke") or o:IsA("Fire") or o:IsA("Sparkles") then
+			setProp(def, o, "Enabled", false)
+		end
+	end,
+})
+
+add({
+	label = "Vat lieu don gian",
+	filter = function(def, o)
+		if o:IsA("BasePart") and not o:IsA("Terrain") then
+			setProp(def, o, "Material", Enum.Material.SmoothPlastic)
+			setProp(def, o, "Reflectance", 0)
+		end
+	end,
+})
+
+add({
+	label = "An decal/texture",
+	filter = function(def, o)
+		if o:IsA("Decal") or o:IsA("Texture") then
+			setProp(def, o, "Transparency", 1)
+		end
+	end,
+})
+
+add({
+	label = "Giam nuoc/suong mu",
+	onEnable = function(def)
+		if terrain then
+			setProp(def, terrain, "WaterWaveSize", 0)
+			setProp(def, terrain, "WaterWaveSpeed", 0)
+			setProp(def, terrain, "WaterReflectance", 0)
+		end
+		setProp(def, Lighting, "FogEnd", 9e9)
+	end,
+})
+
+local savedQuality
+add({
+	label = "Do hoa muc thap nhat",
+	onEnable = function()
+		pcall(function()
+			local r = settings().Rendering
+			savedQuality = savedQuality or r.QualityLevel
+			r.QualityLevel = Enum.QualityLevel.Level01
+		end)
+	end,
+	onDisable = function()
+		pcall(function()
+			if savedQuality then
+				settings().Rendering.QualityLevel = savedQuality
+			end
+		end)
+	end,
+})
+
+----------------------------------------------------------------
+-- BAT / TAT
+----------------------------------------------------------------
+local function enable(def)
+	if def.enabled then return end
+	def.enabled = true
+	if def.onEnable then pcall(def.onEnable, def) end
+	if def.filter then
+		for _, root in ipairs(roots) do
+			table.insert(def.conns, root.DescendantAdded:Connect(function(o)
+				pcall(def.filter, def, o)
+			end))
+		end
+		local n = 0
+		for _, root in ipairs(roots) do
+			for _, o in ipairs(root:GetDescendants()) do
+				if not def.enabled then return end
+				pcall(def.filter, def, o)
+				n += 1
+				if n % 1000 == 0 then task.wait() end -- tranh dung hinh
+			end
+		end
+	end
+end
+
+local function disable(def)
+	if not def.enabled then return end
+	def.enabled = false
+	for _, c in ipairs(def.conns) do c:Disconnect() end
+	def.conns = {}
+	for obj, props in pairs(def.saved) do
+		if obj.Parent then
+			for prop, value in pairs(props) do
+				pcall(function() obj[prop] = value end)
+			end
+		end
+	end
+	def.saved = setmetatable({}, { __mode = "k" })
+	if def.onDisable then pcall(def.onDisable, def) end
+end
+
+----------------------------------------------------------------
+-- GIAO DIEN
+----------------------------------------------------------------
+local ON_COLOR = Color3.fromRGB(46, 160, 67)
+local OFF_COLOR = Color3.fromRGB(70, 70, 82)
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "FixLagMenu"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 100
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local function round(obj, r)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r or 8)
+	c.Parent = obj
+end
+
+local openBtn = Instance.new("TextButton")
+openBtn.Size = UDim2.fromOffset(90, 34)
+openBtn.Position = UDim2.fromOffset(10, 10)
+openBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 38)
+openBtn.TextColor3 = Color3.new(1, 1, 1)
+openBtn.Font = Enum.Font.GothamBold
+openBtn.TextSize = 14
+openBtn.Text = "FixLag"
+openBtn.Parent = gui
+round(openBtn)
+
+local ROW_H, GAP = 34, 6
+local rows = #features + 1 -- +1 nut "Bat tat ca"
+local frameH = 40 + rows * (ROW_H + GAP) + 24
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(250, frameH)
+frame.Position = UDim2.fromOffset(10, 52)
+frame.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+frame.Visible = false
+frame.Parent = gui
+round(frame, 10)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -16, 0, 30)
+title.Position = UDim2.fromOffset(8, 6)
+title.BackgroundTransparency = 1
+title.TextColor3 = Color3.new(1, 1, 1)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 16
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Text = "FIX LAG MENU"
+title.Parent = frame
+
+local fpsLabel = Instance.new("TextLabel")
+fpsLabel.Size = UDim2.new(1, -16, 0, 20)
+fpsLabel.Position = UDim2.new(0, 8, 1, -26)
+fpsLabel.BackgroundTransparency = 1
+fpsLabel.TextColor3 = Color3.fromRGB(180, 180, 190)
+fpsLabel.Font = Enum.Font.Gotham
+fpsLabel.TextSize = 13
+fpsLabel.TextXAlignment = Enum.TextXAlignment.Left
+fpsLabel.Text = "FPS: --"
+fpsLabel.Parent = frame
+
+local buttons = {}
+
+local function refresh(def, btn)
+	btn.Text = def.label .. ": " .. (def.enabled and "BAT" or "TAT")
+	btn.BackgroundColor3 = def.enabled and ON_COLOR or OFF_COLOR
+end
+
+local function makeButton(index)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -16, 0, ROW_H)
+	btn.Position = UDim2.fromOffset(8, 40 + (index - 1) * (ROW_H + GAP))
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.Font = Enum.Font.GothamMedium
+	btn.TextSize = 14
+	btn.AutoButtonColor = true
+	btn.Parent = frame
+	round(btn, 6)
+	return btn
+end
+
+for i, def in ipairs(features) do
+	local btn = makeButton(i)
+	buttons[def] = btn
+	refresh(def, btn)
+	btn.Activated:Connect(function()
+		if def.enabled then
+			disable(def)
+		else
+			task.spawn(enable, def)
+		end
+		refresh(def, btn)
+	end)
+end
+
+-- Nut bat/tat tat ca (che do giam lag manh)
+local allBtn = makeButton(#features + 1)
+allBtn.Text = "BAT TAT CA (GIAM LAG MANH)"
+allBtn.BackgroundColor3 = Color3.fromRGB(200, 80, 40)
+allBtn.Activated:Connect(function()
+	local anyOff = false
+	for _, def in ipairs(features) do
+		if not def.enabled then anyOff = true break end
+	end
+	for _, def in ipairs(features) do
+		if anyOff then
+			task.spawn(enable, def)
+		else
+			disable(def)
+		end
+		refresh(def, buttons[def])
+	end
+	allBtn.Text = anyOff and "TAT TAT CA" or "BAT TAT CA (GIAM LAG MANH)"
+end)
+
+openBtn.Activated:Connect(function()
+	frame.Visible = not frame.Visible
+end)
+
+UserInputService.InputBegan:Connect(function(input, processed)
+	if not processed and input.KeyCode == Enum.KeyCode.RightShift then
+		frame.Visible = not frame.Visible
+	end
+end)
+
+-- Hien thi FPS
+local frames, last = 0, os.clock()
+RunService.RenderStepped:Connect(function()
+	frames += 1
+	local now = os.clock()
+	if now - last >= 0.5 then
+		fpsLabel.Text = ("FPS: %d"):format(math.floor(frames / (now - last) + 0.5))
+		frames, last = 0, now
+	end
+end)
